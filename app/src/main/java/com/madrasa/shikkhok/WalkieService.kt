@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -93,7 +94,20 @@ class WalkieService : Service() {
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIF_ID, buildNotification())
+        try {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (_: Exception) {
+            // কোনো ফোনে ফোরগ্রাউন্ড সার্ভিস আটকালে ক্র্যাশ না করে স্বাভাবিকভাবে চলবে
+        }
 
         if (!isRunning) {
             isRunning = true
@@ -121,6 +135,10 @@ class WalkieService : Service() {
                 setReferenceCounted(true)
                 acquire()
             }
+        } catch (_: Exception) {}
+
+        try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             } else {
@@ -131,6 +149,9 @@ class WalkieService : Service() {
                 setReferenceCounted(true)
                 acquire()
             }
+        } catch (_: Exception) {}
+
+        try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ShikkhokAlapon::CpuLock").apply {
                 setReferenceCounted(false)
@@ -140,15 +161,17 @@ class WalkieService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            val ch = NotificationChannel(
-                NOTIF_CHANNEL_ID,
-                "শিক্ষক আলাপন ব্যাকগ্রাউন্ড সেবা",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            nm.createNotificationChannel(ch)
-        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(NotificationManager::class.java)
+                val ch = NotificationChannel(
+                    NOTIF_CHANNEL_ID,
+                    "শিক্ষক আলাপন ব্যাকগ্রাউন্ড সেবা",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                nm.createNotificationChannel(ch)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun buildNotification(): Notification {
@@ -186,8 +209,10 @@ class WalkieService : Service() {
     }
 
     private fun updateNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification())
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification())
+        } catch (_: Exception) {}
     }
 
     private fun startDiscoveryLoop() {
