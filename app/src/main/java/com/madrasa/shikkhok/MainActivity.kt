@@ -14,7 +14,9 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -28,13 +30,16 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
 
-    private val SAMPLE_RATE = 16000
-    private val FRAME_SIZE = 640 // bytes (320 samples = 20ms)
-    private val HEADER_SIZE = 4
+    private val SAMPLE_RATE = 8000 // পরিষ্কার ভয়েস, কম ব্যান্ডউইথ ও ফাস্ট স্পিড
+    private val FRAME_SIZE = 320   // ২০ms অডিও (১৬০ samples * ২ bytes)
+    private val HEADER_SIZE = 5    // ১ byte type + ৪ bytes senderId
+    private val TYPE_PING: Byte = 1
+    private val TYPE_AUDIO: Byte = 2
     private val REQ_AUDIO = 101
 
     private val channels = listOf(
@@ -48,13 +53,19 @@ class MainActivity : Activity() {
     private val deviceId: Int = UUID.randomUUID().hashCode()
     private val idBytes: ByteArray = ByteBuffer.allocate(4).putInt(deviceId).array()
 
+    // সক্রিয় শিক্ষকদের ফোনের IP তালিকা (Unicast দ্রুত পাঠানোর জন্য)
+    private val activePeers = ConcurrentHashMap<Int, Pair<InetAddress, Long>>()
+
+    @Volatile private var isRunning = true
     @Volatile private var isListening = false
     @Volatile private var isTalking = false
 
     private var listenSocket: DatagramSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private lateinit var statusText: TextView
+    private lateinit var peerCountText: TextView
     private lateinit var pttButton: Button
     private lateinit var channelButtons: List<Button>
 
@@ -64,6 +75,16 @@ class MainActivity : Activity() {
 
         val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         multicastLock = wifiManager.createMulticastLock("ShikkhokAlaponLock").apply {
+            setReferenceCounted(true)
+            acquire()
+        }
+        val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wifiManager.createWifiLock(lockMode, "ShikkhokWifiLock").apply {
             setReferenceCounted(true)
             acquire()
         }
@@ -85,13 +106,23 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "মাদ্রাসা অফলাইন ওয়াকিটকি (একই Wi-Fi)"
+            text = "মাদ্রাসা অফলাইন ওয়াকিটকি (ফাস্ট ভয়েস v2)"
             textSize = 14f
             setTextColor(Color.parseColor("#4B5563"))
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 40)
+            setPadding(0, 8, 0, 20)
         }
         root.addView(subtitle)
+
+        peerCountText = TextView(this).apply {
+            text = "এই চ্যানেলে যুক্ত অন্য ফোন: ০টি"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#0F766E"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 28)
+        }
+        root.addView(peerCountText)
 
         // চ্যানেল বাটনসমূহ
         val channelRow = LinearLayout(this).apply {
@@ -101,7 +132,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            lp.setMargins(0, 0, 0, 48)
+            lp.setMargins(0, 0, 0, 40)
             layoutParams = lp
         }
 
@@ -126,7 +157,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#166534"))
             gravity = Gravity.CENTER
-            setPadding(16, 16, 16, 56)
+            setPadding(16, 16, 16, 40)
         }
         root.addView(statusText)
 
@@ -170,7 +201,7 @@ class MainActivity : Activity() {
         root.addView(spacer2)
 
         val footer = TextView(this).apply {
-            text = "সবাই একই Wi-Fi রাউটারে যুক্ত থাকলে ইন্টারনেট ছাড়াই চলবে"
+            text = "একই Wi-Fi রাউটার বা হটস্পটে ইন্টারনেট ছাড়াই চলবে"
             textSize = 13f
             setTextColor(Color.parseColor("#6B7280"))
             gravity = Gravity.CENTER
@@ -184,6 +215,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
         }
         startListening(currentPort)
+        startDiscoveryLoop()
     }
 
     private fun circleDrawable(hexColor: String): GradientDrawable {
@@ -216,9 +248,11 @@ class MainActivity : Activity() {
     private fun switchChannel(index: Int) {
         if (index == currentChannelIndex) return
         stopTalking()
+        activePeers.clear()
         currentChannelIndex = index
         currentPort = channels[index].second
         updateChannelUI()
+        peerCountText.text = "এই চ্যানেলে যুক্ত অন্য ফোন: ০টি"
         stopListening()
         startListening(currentPort)
         statusText.text = "চ্যানেল ${index + 1}-এ যুক্ত আছেন (শুনছে...)"
@@ -244,6 +278,38 @@ class MainActivity : Activity() {
         return InetAddress.getByName("255.255.255.255")
     }
 
+    // প্রতি ২ সেকেন্ডে একই চ্যানেলের অন্য ফোনগুলো খুঁজে বের করা
+    private fun startDiscoveryLoop() {
+        thread(start = true) {
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket().apply { broadcast = true }
+                val pingBuf = ByteArray(HEADER_SIZE)
+                pingBuf[0] = TYPE_PING
+                System.arraycopy(idBytes, 0, pingBuf, 1, 4)
+
+                while (isRunning) {
+                    try {
+                        val dest = getBroadcastAddress()
+                        val pkt = DatagramPacket(pingBuf, pingBuf.size, dest, currentPort)
+                        socket.send(pkt)
+                    } catch (_: Exception) {}
+
+                    val now = System.currentTimeMillis()
+                    activePeers.entries.removeIf { now - it.value.second > 10000L }
+                    val count = activePeers.size
+                    runOnUiThread {
+                        peerCountText.text = "এই চ্যানেলে যুক্ত অন্য ফোন: ${count}টি"
+                    }
+                    Thread.sleep(2000)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { socket?.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startTalking() {
         if (isTalking) return
@@ -255,6 +321,7 @@ class MainActivity : Activity() {
 
         val targetPort = currentPort
         thread(start = true) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             var recorder: AudioRecord? = null
             var socket: DatagramSocket? = null
             try {
@@ -264,28 +331,40 @@ class MainActivity : Activity() {
                     AudioFormat.ENCODING_PCM_16BIT
                 )
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     maxOf(minBuf, FRAME_SIZE * 2)
                 )
                 socket = DatagramSocket().apply { broadcast = true }
-                val dest = getBroadcastAddress()
+                val fallbackBroadcast = getBroadcastAddress()
                 val readBuf = ByteArray(FRAME_SIZE)
                 val packetBuf = ByteArray(HEADER_SIZE + FRAME_SIZE)
-                System.arraycopy(idBytes, 0, packetBuf, 0, HEADER_SIZE)
+                packetBuf[0] = TYPE_AUDIO
+                System.arraycopy(idBytes, 0, packetBuf, 1, 4)
 
                 recorder.startRecording()
                 while (isTalking) {
                     val read = recorder.read(readBuf, 0, FRAME_SIZE)
                     if (read > 0) {
                         System.arraycopy(readBuf, 0, packetBuf, HEADER_SIZE, read)
-                        val packet = DatagramPacket(packetBuf, HEADER_SIZE + read, dest, targetPort)
-                        socket.send(packet)
+                        val len = HEADER_SIZE + read
+                        if (activePeers.isNotEmpty()) {
+                            // দ্রুত Unicast পাঠানো (কোনো আটকে যাওয়া ছাড়াই)
+                            for (peer in activePeers.values) {
+                                try {
+                                    val pkt = DatagramPacket(packetBuf, len, peer.first, targetPort)
+                                    socket.send(pkt)
+                                } catch (_: Exception) {}
+                            }
+                        } else {
+                            val pkt = DatagramPacket(packetBuf, len, fallbackBroadcast, targetPort)
+                            socket.send(pkt)
+                        }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
                     statusText.text = "সমস্যা: Wi-Fi ও মাইক পারমিশন চেক করুন"
                 }
@@ -312,6 +391,7 @@ class MainActivity : Activity() {
         if (isListening) return
         isListening = true
         thread(start = true) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             var track: AudioTrack? = null
             try {
                 val minBuf = AudioTrack.getMinBufferSize(
@@ -319,10 +399,10 @@ class MainActivity : Activity() {
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                track = AudioTrack.Builder()
+                val builder = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -333,35 +413,45 @@ class MainActivity : Activity() {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(maxOf(minBuf, FRAME_SIZE * 4))
+                    .setBufferSizeInBytes(maxOf(minBuf, FRAME_SIZE * 2))
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                }
+                track = builder.build()
                 track.play()
 
                 val socket = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
+                    receiveBufferSize = 16384
                     bind(InetSocketAddress(port))
                 }
                 listenSocket = socket
 
-                val recvBuf = ByteArray(2048)
+                val recvBuf = ByteArray(1024)
                 val packet = DatagramPacket(recvBuf, recvBuf.size)
                 var lastShowTime = 0L
 
                 while (isListening) {
                     socket.receive(packet)
-                    if (packet.length > HEADER_SIZE) {
-                        val senderId = ByteBuffer.wrap(packet.data, 0, 4).int
-                        if (senderId == deviceId) continue // নিজের আওয়াজ বাদ দেওয়া
-                        track.write(packet.data, HEADER_SIZE, packet.length - HEADER_SIZE)
+                    if (packet.length >= HEADER_SIZE) {
+                        val type = packet.data[0]
+                        val senderId = ByteBuffer.wrap(packet.data, 1, 4).int
+                        if (senderId == deviceId) continue
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastShowTime > 400 && !isTalking) {
-                            lastShowTime = now
-                            runOnUiThread {
-                                statusText.text = "কেউ কথা বলছেন..."
-                                statusText.setTextColor(Color.parseColor("#0369A1"))
+                        activePeers[senderId] = Pair(packet.address, System.currentTimeMillis())
+
+                        if (type == TYPE_AUDIO && packet.length > HEADER_SIZE) {
+                            track.write(packet.data, HEADER_SIZE, packet.length - HEADER_SIZE)
+                            val now = System.currentTimeMillis()
+                            if (now - lastShowTime > 400 && !isTalking) {
+                                lastShowTime = now
+                                runOnUiThread {
+                                    statusText.text = "কেউ কথা বলছেন..."
+                                    statusText.setTextColor(Color.parseColor("#0369A1"))
+                                }
                             }
                         }
                     }
@@ -387,10 +477,10 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         stopTalking()
         stopListening()
-        if (multicastLock?.isHeld == true) {
-            multicastLock?.release()
-        }
+        if (multicastLock?.isHeld == true) multicastLock?.release()
+        if (wifiLock?.isHeld == true) wifiLock?.release()
     }
 }
