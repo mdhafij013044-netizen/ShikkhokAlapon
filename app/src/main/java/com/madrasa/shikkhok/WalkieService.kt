@@ -44,8 +44,9 @@ class WalkieService : Service() {
             "চ্যানেল ৩\nঅফিস" to 50003
         )
 
-        val deviceId: Int = UUID.randomUUID().hashCode()
-        val idBytes: ByteArray = ByteBuffer.allocate(4).putInt(deviceId).array()
+        // Android 14-এর Context.getDeviceId()-এর সাথে সংঘর্ষ এড়াতে নাম বদলে myDeviceId রাখা হলো
+        val myDeviceId: Int = UUID.randomUUID().hashCode()
+        val idBytes: ByteArray = ByteBuffer.allocate(4).putInt(myDeviceId).array()
         val activePeers = ConcurrentHashMap<Int, Pair<InetAddress, Long>>()
 
         @Volatile var currentChannelIndex = 0
@@ -105,9 +106,7 @@ class WalkieService : Service() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
-        } catch (_: Exception) {
-            // কোনো ফোনে ফোরগ্রাউন্ড সার্ভিস আটকালে ক্র্যাশ না করে স্বাভাবিকভাবে চলবে
-        }
+        } catch (_: Exception) {}
 
         if (!isRunning) {
             isRunning = true
@@ -295,7 +294,7 @@ class WalkieService : Service() {
                     if (packet.length >= HEADER_SIZE) {
                         val type = packet.data[0]
                         val senderId = ByteBuffer.wrap(packet.data, 1, 4).int
-                        if (senderId == deviceId) continue
+                        if (senderId == myDeviceId) continue
 
                         activePeers[senderId] = Pair(packet.address, System.currentTimeMillis())
 
