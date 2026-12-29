@@ -36,7 +36,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
 
     private val SAMPLE_RATE = 8000 // পরিষ্কার ভয়েস, কম ব্যান্ডউইথ ও ফাস্ট স্পিড
-    private val FRAME_SIZE = 320   // ২০ms অডিও (১৬০ samples * ২ bytes)
+    private val FRAME_SIZE = 320   // ২০ms অডিও
     private val HEADER_SIZE = 5    // ১ byte type + ৪ bytes senderId
     private val TYPE_PING: Byte = 1
     private val TYPE_AUDIO: Byte = 2
@@ -106,7 +106,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "মাদ্রাসা অফলাইন ওয়াকিটকি (ফাস্ট ভয়েস v2)"
+            text = "মাদ্রাসা অফলাইন ওয়াকিটকি (মেইন স্পিকার v3)"
             textSize = 14f
             setTextColor(Color.parseColor("#4B5563"))
             gravity = Gravity.CENTER
@@ -278,7 +278,6 @@ class MainActivity : Activity() {
         return InetAddress.getByName("255.255.255.255")
     }
 
-    // প্রতি ২ সেকেন্ডে একই চ্যানেলের অন্য ফোনগুলো খুঁজে বের করা
     private fun startDiscoveryLoop() {
         thread(start = true) {
             var socket: DatagramSocket? = null
@@ -331,7 +330,7 @@ class MainActivity : Activity() {
                     AudioFormat.ENCODING_PCM_16BIT
                 )
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -351,7 +350,6 @@ class MainActivity : Activity() {
                         System.arraycopy(readBuf, 0, packetBuf, HEADER_SIZE, read)
                         val len = HEADER_SIZE + read
                         if (activePeers.isNotEmpty()) {
-                            // দ্রুত Unicast পাঠানো (কোনো আটকে যাওয়া ছাড়াই)
                             for (peer in activePeers.values) {
                                 try {
                                     val pkt = DatagramPacket(packetBuf, len, peer.first, targetPort)
@@ -402,7 +400,7 @@ class MainActivity : Activity() {
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setUsage(AudioAttributes.USAGE_MEDIA) // মেইন লাউডস্পিকারে জোরে শোনাবে
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
