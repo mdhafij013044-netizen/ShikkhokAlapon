@@ -11,8 +11,8 @@ android {
         applicationId "com.madrasa.shikkhok"
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName "2.0"
+        versionCode 3
+        versionName "3.0"
     }
 
     compileOptions {
@@ -27,4 +27,5 @@ android {
 
 dependencies {
     implementation 'io.agora.rtc:voice-sdk:4.6.2'
+    implementation 'io.agora:authentication:2.1.3'
 }
