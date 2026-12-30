@@ -10,12 +10,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioFormat
-import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
-import android.os.Process
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -24,9 +21,7 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import kotlin.concurrent.thread
+import java.io.File
 
 class MainActivity : Activity() {
 
@@ -38,7 +33,10 @@ class MainActivity : Activity() {
     private lateinit var peerButtonsRow: LinearLayout
     private lateinit var pttButton: Button
     private lateinit var channelButtons: List<Button>
-    private var latestPeers: List<Pair<Int, String>> = emptyList()
+    private var latestPeers: List<Pair<String, String>> = emptyList()
+
+    private var recorder: MediaRecorder? = null
+    private var currentRecordFile: File? = null
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,11 +61,19 @@ class MainActivity : Activity() {
         }
         root.addView(title)
 
-        // নাম দেখানো ও পরিবর্তন করার লাইন
+        val subtitle = TextView(this).apply {
+            text = "অনলাইন ওয়াকিটকি (যেকোনো ডাটা বা Wi-Fi)"
+            textSize = 13f
+            setTextColor(Color.parseColor("#4B5563"))
+            gravity = Gravity.CENTER
+            setPadding(0, 4, 0, 8)
+        }
+        root.addView(subtitle)
+
         val nameRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 16)
+            setPadding(0, 6, 0, 14)
         }
         nameText = TextView(this).apply {
             text = "আমার নাম: ${WalkieService.myTeacherName}"
@@ -89,7 +95,6 @@ class MainActivity : Activity() {
         nameRow.addView(editNameBtn)
         root.addView(nameRow)
 
-        // চ্যানেল বাটনসমূহ
         val channelRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -97,7 +102,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            lp.setMargins(0, 8, 0, 20)
+            lp.setMargins(0, 6, 0, 18)
             layoutParams = lp
         }
         channelButtons = WalkieService.channels.mapIndexed { index, pair ->
@@ -120,9 +125,8 @@ class MainActivity : Activity() {
         channelButtons.forEach { channelRow.addView(it) }
         root.addView(channelRow)
 
-        // ১-টু-১ শিক্ষক সিলেক্টর
         peerCountText = TextView(this).apply {
-            text = "সবার সাথে কথা বলুন বা ১-টু-১-এর জন্য নাম বাছুন:"
+            text = "অনলাইনে শিক্ষক খুঁজছে..."
             textSize = 13f
             setTextColor(Color.parseColor("#0F766E"))
             typeface = Typeface.DEFAULT_BOLD
@@ -137,7 +141,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            lp.setMargins(0, 0, 0, 24)
+            lp.setMargins(0, 0, 0, 20)
             layoutParams = lp
         }
         peerButtonsRow = LinearLayout(this).apply {
@@ -148,12 +152,12 @@ class MainActivity : Activity() {
         root.addView(hScroll)
 
         statusText = TextView(this).apply {
-            text = "শুনছে... (চ্যানেল ১)"
-            textSize = 16f
+            text = WalkieService.lastStatus
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#166534"))
             gravity = Gravity.CENTER
-            setPadding(12, 12, 12, 20)
+            setPadding(12, 12, 12, 18)
         }
         root.addView(statusText)
 
@@ -162,7 +166,6 @@ class MainActivity : Activity() {
         }
         root.addView(spacer)
 
-        // বড় Push-to-Talk বাটন
         pttButton = Button(this).apply {
             text = "কথা বলতে\nচেপে ধরুন"
             textSize = 22f
@@ -175,14 +178,14 @@ class MainActivity : Activity() {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         if (hasAudioPermission()) {
-                            startTalking()
+                            startRecording()
                         } else {
                             requestNeededPermissions()
                         }
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        stopTalking()
+                        stopRecordingAndSend()
                         true
                     }
                     else -> false
@@ -213,13 +216,67 @@ class MainActivity : Activity() {
         setContentView(root)
         updateChannelUI()
         refreshPeerButtons()
-        updateReadyState()
         requestNeededPermissions()
         startWalkieService()
 
-        // প্রথমবার অ্যাপ খুললে নাম সেট করতে বলা
         if (!prefs.contains(WalkieService.KEY_NAME)) {
             showEditNameDialog()
+        }
+    }
+
+    private fun startRecording() {
+        if (WalkieService.isTalking) return
+        try {
+            val file = File(cacheDir, "outgoing_voice.m4a")
+            if (file.exists()) file.delete()
+            currentRecordFile = file
+
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(16000)
+                setAudioSamplingRate(16000)
+                setMaxDuration(30000)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = rec
+            WalkieService.isTalking = true
+            pttButton.background = circleDrawable("#B91C1C")
+            pttButton.text = "রেকর্ড হচ্ছে...\nছেড়ে দিলে যাবে"
+            val isPriv = WalkieService.targetPeerId != null
+            statusText.text = if (isPriv) "প্রাইভেট কথা বলছেন..." else "সবার জন্য কথা বলছেন..."
+            statusText.setTextColor(Color.parseColor("#B91C1C"))
+        } catch (_: Exception) {
+            WalkieService.isTalking = false
+            statusText.text = "মাইক চালু হয়নি — পারমিশন চেক করুন"
+            statusText.setTextColor(Color.parseColor("#B91C1C"))
+        }
+    }
+
+    private fun stopRecordingAndSend() {
+        if (!WalkieService.isTalking) return
+        WalkieService.isTalking = false
+        try {
+            recorder?.stop()
+        } catch (_: Exception) {}
+        try {
+            recorder?.release()
+        } catch (_: Exception) {}
+        recorder = null
+
+        updateReadyState()
+        val file = currentRecordFile
+        if (file != null) {
+            WalkieService.instance?.sendVoiceFile(file, WalkieService.targetPeerId)
         }
     }
 
@@ -248,7 +305,6 @@ class MainActivity : Activity() {
         peerButtonsRow.removeAllViews()
         val selectedId = WalkieService.targetPeerId
 
-        // গ্রুপ বাটন
         val groupBtn = Button(this).apply {
             text = "সবার সাথে (গ্রুপ)"
             textSize = 12f
@@ -275,7 +331,6 @@ class MainActivity : Activity() {
         }
         peerButtonsRow.addView(groupBtn)
 
-        // যুক্ত শিক্ষকদের ১-টু-১ বাটন
         for ((id, name) in latestPeers) {
             val isSelected = (id == selectedId)
             val btn = Button(this).apply {
@@ -310,7 +365,7 @@ class MainActivity : Activity() {
         if (WalkieService.isTalking) return
         val tid = WalkieService.targetPeerId
         if (tid != null) {
-            val targetName = WalkieService.activePeers[tid]?.name ?: "শিক্ষক"
+            val targetName = latestPeers.firstOrNull { it.first == tid }?.second ?: "শিক্ষক"
             pttButton.background = circleDrawable("#0369A1")
             pttButton.text = "১-টু-১ কথা\n($targetName)"
             statusText.text = "প্রাইভেট মোড: শুধু $targetName শুনবেন"
@@ -318,30 +373,27 @@ class MainActivity : Activity() {
         } else {
             pttButton.background = circleDrawable("#15803D")
             pttButton.text = "কথা বলতে\nচেপে ধরুন"
-            statusText.text = "চ্যানেল ${WalkieService.currentChannelIndex + 1}-এ শুনছে..."
+            statusText.text = "অনলাইনে শুনছে (চ্যানেল ${WalkieService.currentChannelIndex + 1})"
             statusText.setTextColor(Color.parseColor("#166534"))
         }
     }
 
     override fun onResume() {
         super.onResume()
-        WalkieService.onSpeakerUpdate = { speakerName, isPrivate ->
+        latestPeers = WalkieService.activePeers
+        WalkieService.onStatusUpdate = { msg, colorHex ->
             runOnUiThread {
                 if (!WalkieService.isTalking) {
-                    val label = if (isPrivate) " (প্রাইভেট)" else ""
-                    statusText.text = "$speakerName কথা বলছেন...$label"
-                    statusText.setTextColor(Color.parseColor(if (isPrivate) "#7C3AED" else "#0369A1"))
+                    statusText.text = msg
+                    statusText.setTextColor(Color.parseColor(colorHex))
                 }
             }
         }
         WalkieService.onPeersUpdate = { peers ->
             runOnUiThread {
                 latestPeers = peers
-                peerCountText.text = "যুক্ত শিক্ষক: ${peers.size} জন (নাম চেপে ১-টু-১ কথা বলুন)"
+                peerCountText.text = "অনলাইনে অন্য শিক্ষক: ${peers.size} জন"
                 refreshPeerButtons()
-                if (!WalkieService.isTalking && WalkieService.targetPeerId == null) {
-                    updateReadyState()
-                }
             }
         }
         updateChannelUI()
@@ -350,7 +402,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        WalkieService.onSpeakerUpdate = null
+        WalkieService.onStatusUpdate = null
         WalkieService.onPeersUpdate = null
     }
 
@@ -408,87 +460,5 @@ class MainActivity : Activity() {
                 button.setTextColor(Color.parseColor("#14532D"))
             }
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startTalking() {
-        if (WalkieService.isTalking) return
-        WalkieService.isTalking = true
-        val tid = WalkieService.targetPeerId
-        val isPrivate = (tid != null)
-        pttButton.background = circleDrawable("#B91C1C")
-        pttButton.text = "কথা হচ্ছে...\nছেড়ে দিলে থামবে"
-        statusText.text = if (isPrivate) "প্রাইভেট মাইক চালু..." else "সবার জন্য মাইক চালু..."
-        statusText.setTextColor(Color.parseColor("#B91C1C"))
-
-        val targetPort = WalkieService.currentPort
-        thread(start = true) {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            var recorder: AudioRecord? = null
-            var socket: DatagramSocket? = null
-            try {
-                val sr = WalkieService.SAMPLE_RATE
-                val fs = WalkieService.FRAME_SIZE
-                val hs = WalkieService.AUDIO_HEADER_SIZE
-                val minBuf = AudioRecord.getMinBufferSize(
-                    sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-                )
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    sr,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf, fs * 2)
-                )
-                socket = DatagramSocket().apply { broadcast = true }
-                val fallback = WalkieService.getBroadcastAddress()
-                val readBuf = ByteArray(fs)
-                val packetBuf = ByteArray(hs + fs)
-                packetBuf[0] = WalkieService.TYPE_AUDIO
-                System.arraycopy(WalkieService.idBytes, 0, packetBuf, 1, 4)
-                packetBuf[5] = if (isPrivate) 1 else 0
-
-                recorder.startRecording()
-                while (WalkieService.isTalking) {
-                    val read = recorder.read(readBuf, 0, fs)
-                    if (read > 0) {
-                        System.arraycopy(readBuf, 0, packetBuf, hs, read)
-                        val len = hs + read
-                        if (isPrivate && tid != null) {
-                            val peer = WalkieService.activePeers[tid]
-                            if (peer != null) {
-                                try {
-                                    socket.send(DatagramPacket(packetBuf, len, peer.address, targetPort))
-                                } catch (_: Exception) {}
-                            }
-                        } else if (WalkieService.activePeers.isNotEmpty()) {
-                            for (peer in WalkieService.activePeers.values) {
-                                try {
-                                    socket.send(DatagramPacket(packetBuf, len, peer.address, targetPort))
-                                } catch (_: Exception) {}
-                            }
-                        } else {
-                            socket.send(DatagramPacket(packetBuf, len, fallback, targetPort))
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                runOnUiThread {
-                    statusText.text = "সমস্যা: Wi-Fi ও মাইক পারমিশন চেক করুন"
-                }
-            } finally {
-                try {
-                    recorder?.stop()
-                    recorder?.release()
-                    socket?.close()
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    private fun stopTalking() {
-        if (!WalkieService.isTalking) return
-        WalkieService.isTalking = false
-        updateReadyState()
     }
 }
