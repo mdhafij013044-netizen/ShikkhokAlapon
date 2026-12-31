@@ -3,7 +3,6 @@ package com.madrasa.shikkhok
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,7 +16,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -43,13 +41,20 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences(WalkieService.PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("is_logged_in", false)) {
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
+        }
+
         WalkieService.myTeacherName = prefs.getString(WalkieService.KEY_NAME, "শিক্ষক") ?: "শিক্ষক"
+        WalkieService.myPeerId = prefs.getString(WalkieService.KEY_ID, "") ?: ""
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.parseColor("#F4F6F5"))
-            setPadding(44, 60, 44, 48)
+            setPadding(40, 56, 40, 44)
         }
 
         val title = TextView(this).apply {
@@ -61,59 +66,72 @@ class MainActivity : Activity() {
         }
         root.addView(title)
 
-        val subtitle = TextView(this).apply {
-            text = "অনলাইন ওয়াকিটকি (যেকোনো ডাটা বা Wi-Fi)"
+        nameText = TextView(this).apply {
+            text = "${WalkieService.myTeacherName} • ${WalkieService.myPeerId}"
             textSize = 13f
             setTextColor(Color.parseColor("#4B5563"))
             gravity = Gravity.CENTER
-            setPadding(0, 4, 0, 8)
+            setPadding(0, 4, 0, 12)
         }
-        root.addView(subtitle)
+        root.addView(nameText)
 
-        val nameRow = LinearLayout(this).apply {
+        // কন্টাক্ট / আমন্ত্রণ ও লগআউট বাটন
+        val topBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 6, 0, 14)
+            setPadding(0, 0, 0, 16)
         }
-        nameText = TextView(this).apply {
-            text = "আমার নাম: ${WalkieService.myTeacherName}"
-            textSize = 14f
+        val contactsBtn = Button(this).apply {
+            text = "কন্টাক্ট ও আমন্ত্রণ"
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#374151"))
-            setPadding(0, 0, 20, 0)
-        }
-        val editNameBtn = Button(this).apply {
-            text = "নাম বদলান"
-            textSize = 11f
             isAllCaps = false
-            setTextColor(Color.parseColor("#14532D"))
-            background = roundedDrawable("#D1FAE5")
-            setPadding(24, 10, 24, 10)
-            setOnClickListener { showEditNameDialog() }
+            setTextColor(Color.WHITE)
+            background = roundedDrawable("#0F766E")
+            setPadding(30, 14, 30, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 12, 0) }
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, ContactsActivity::class.java))
+            }
         }
-        nameRow.addView(nameText)
-        nameRow.addView(editNameBtn)
-        root.addView(nameRow)
+        val logoutBtn = Button(this).apply {
+            text = "লগআউট"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#991B1B"))
+            background = roundedDrawable("#FEE2E2")
+            setPadding(24, 14, 24, 14)
+            setOnClickListener {
+                try { stopService(Intent(this@MainActivity, WalkieService::class.java)) } catch (_: Exception) {}
+                prefs.edit().clear().apply()
+                startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                finish()
+            }
+        }
+        topBtnRow.addView(contactsBtn)
+        topBtnRow.addView(logoutBtn)
+        root.addView(topBtnRow)
 
         val channelRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            val lp = LinearLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.setMargins(0, 6, 0, 18)
-            layoutParams = lp
+            ).apply { setMargins(0, 4, 0, 16) }
         }
         channelButtons = WalkieService.channels.mapIndexed { index, pair ->
             Button(this).apply {
                 text = pair.first
                 textSize = 12f
                 isAllCaps = false
-                setPadding(12, 18, 12, 18)
-                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                lp.setMargins(6, 0, 6, 0)
-                layoutParams = lp
+                setPadding(12, 16, 12, 16)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(6, 0, 6, 0)
+                }
                 setOnClickListener {
                     WalkieService.instance?.switchChannel(index)
                     updateChannelUI()
@@ -131,18 +149,16 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#0F766E"))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(0, 4, 0, 10)
+            setPadding(0, 4, 0, 8)
         }
         root.addView(peerCountText)
 
         val hScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            val lp = LinearLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.setMargins(0, 0, 0, 20)
-            layoutParams = lp
+            ).apply { setMargins(0, 0, 0, 16) }
         }
         peerButtonsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -157,14 +173,13 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#166534"))
             gravity = Gravity.CENTER
-            setPadding(12, 12, 12, 18)
+            setPadding(12, 10, 12, 14)
         }
         root.addView(statusText)
 
-        val spacer = View(this).apply {
+        root.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-        }
-        root.addView(spacer)
+        })
 
         pttButton = Button(this).apply {
             text = "কথা বলতে\nচেপে ধরুন"
@@ -173,7 +188,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             isAllCaps = false
             background = circleDrawable("#15803D")
-            layoutParams = LinearLayout.LayoutParams(480, 480)
+            layoutParams = LinearLayout.LayoutParams(460, 460)
             setOnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -194,10 +209,9 @@ class MainActivity : Activity() {
         }
         root.addView(pttButton)
 
-        val spacer2 = View(this).apply {
+        root.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-        }
-        root.addView(spacer2)
+        })
 
         val stopAppBtn = Button(this).apply {
             text = "সম্পূর্ণ বন্ধ করুন"
@@ -205,7 +219,7 @@ class MainActivity : Activity() {
             isAllCaps = false
             setTextColor(Color.parseColor("#991B1B"))
             background = roundedDrawable("#FEE2E2")
-            setPadding(40, 18, 40, 18)
+            setPadding(40, 16, 40, 16)
             setOnClickListener {
                 try { stopService(Intent(this@MainActivity, WalkieService::class.java)) } catch (_: Exception) {}
                 finish()
@@ -218,10 +232,6 @@ class MainActivity : Activity() {
         refreshPeerButtons()
         requestNeededPermissions()
         startWalkieService()
-
-        if (!prefs.contains(WalkieService.KEY_NAME)) {
-            showEditNameDialog()
-        }
     }
 
     private fun startRecording() {
@@ -265,12 +275,8 @@ class MainActivity : Activity() {
     private fun stopRecordingAndSend() {
         if (!WalkieService.isTalking) return
         WalkieService.isTalking = false
-        try {
-            recorder?.stop()
-        } catch (_: Exception) {}
-        try {
-            recorder?.release()
-        } catch (_: Exception) {}
+        try { recorder?.stop() } catch (_: Exception) {}
+        try { recorder?.release() } catch (_: Exception) {}
         recorder = null
 
         updateReadyState()
@@ -278,27 +284,6 @@ class MainActivity : Activity() {
         if (file != null) {
             WalkieService.instance?.sendVoiceFile(file, WalkieService.targetPeerId)
         }
-    }
-
-    private fun showEditNameDialog() {
-        val input = EditText(this).apply {
-            hint = "যেমন: মাওলানা আব্দুল্লাহ"
-            setText(WalkieService.myTeacherName)
-            setPadding(40, 30, 40, 30)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("আপনার নাম লিখুন")
-            .setView(input)
-            .setPositiveButton("সেভ করুন") { _, _ ->
-                val newName = input.text.toString().trim().ifEmpty { "শিক্ষক" }
-                WalkieService.myTeacherName = newName
-                getSharedPreferences(WalkieService.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(WalkieService.KEY_NAME, newName).apply()
-                nameText.text = "আমার নাম: $newName"
-                WalkieService.instance?.updateNotification()
-            }
-            .setNegativeButton("বাতিল", null)
-            .show()
     }
 
     private fun refreshPeerButtons() {
@@ -309,12 +294,10 @@ class MainActivity : Activity() {
             text = "সবার সাথে (গ্রুপ)"
             textSize = 12f
             isAllCaps = false
-            val lp = LinearLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.setMargins(6, 0, 8, 0)
-            layoutParams = lp
+            ).apply { setMargins(6, 0, 8, 0) }
             setPadding(28, 14, 28, 14)
             if (selectedId == null) {
                 background = roundedDrawable("#15803D")
@@ -325,6 +308,7 @@ class MainActivity : Activity() {
             }
             setOnClickListener {
                 WalkieService.targetPeerId = null
+                WalkieService.targetPeerName = null
                 refreshPeerButtons()
                 updateReadyState()
             }
@@ -337,12 +321,10 @@ class MainActivity : Activity() {
                 text = "১-টু-১: $name"
                 textSize = 12f
                 isAllCaps = false
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                lp.setMargins(6, 0, 6, 0)
-                layoutParams = lp
+                ).apply { setMargins(6, 0, 6, 0) }
                 setPadding(26, 14, 26, 14)
                 if (isSelected) {
                     background = roundedDrawable("#0369A1")
@@ -353,6 +335,7 @@ class MainActivity : Activity() {
                 }
                 setOnClickListener {
                     WalkieService.targetPeerId = id
+                    WalkieService.targetPeerName = name
                     refreshPeerButtons()
                     updateReadyState()
                 }
@@ -365,7 +348,8 @@ class MainActivity : Activity() {
         if (WalkieService.isTalking) return
         val tid = WalkieService.targetPeerId
         if (tid != null) {
-            val targetName = latestPeers.firstOrNull { it.first == tid }?.second ?: "শিক্ষক"
+            val targetName = latestPeers.firstOrNull { it.first == tid }?.second
+                ?: WalkieService.targetPeerName ?: tid
             pttButton.background = circleDrawable("#0369A1")
             pttButton.text = "১-টু-১ কথা\n($targetName)"
             statusText.text = "প্রাইভেট মোড: শুধু $targetName শুনবেন"
@@ -398,6 +382,7 @@ class MainActivity : Activity() {
         }
         updateChannelUI()
         refreshPeerButtons()
+        updateReadyState()
     }
 
     override fun onPause() {
