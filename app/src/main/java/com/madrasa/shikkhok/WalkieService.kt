@@ -43,13 +43,14 @@ class WalkieService : Service() {
         @Volatile var myPeerId: String = ""
         @Volatile var myTeacherName: String = "শিক্ষক"
         @Volatile var currentChannelIndex = 0
-        @Volatile var targetPeerId: String? = null // null = সবার সাথে (গ্রুপ)
+        @Volatile var targetPeerId: String? = null
+        @Volatile var targetPeerName: String? = null
         @Volatile var isTalking = false
         @Volatile var activePeers: List<Pair<String, String>> = emptyList()
         @Volatile var lastStatus = "অনলাইনে যুক্ত হচ্ছে..."
         @Volatile var instance: WalkieService? = null
 
-        var onStatusUpdate: ((String, String) -> Unit)? = null // (text, colorHex)
+        var onStatusUpdate: ((String, String) -> Unit)? = null
         var onPeersUpdate: ((List<Pair<String, String>>) -> Unit)? = null
     }
 
@@ -110,6 +111,7 @@ class WalkieService : Service() {
         if (index == currentChannelIndex) return
         currentChannelIndex = index
         targetPeerId = null
+        targetPeerName = null
         initializedChannelKey = null
         lastPlayedMsgId = null
         activePeers = emptyList()
@@ -128,8 +130,8 @@ class WalkieService : Service() {
         return try {
             conn = (URL("$DB_URL/$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 7000
-                readTimeout = 7000
+                connectTimeout = 6000
+                readTimeout = 6000
             }
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -173,7 +175,6 @@ class WalkieService : Service() {
         }
     }
 
-    // অনলাইনে থাকা শিক্ষকদের তালিকা আপডেট করা
     private fun startPresenceLoop() {
         thread(start = true) {
             while (isRunning) {
@@ -202,9 +203,6 @@ class WalkieService : Service() {
                         }
                         list.sortBy { it.second }
                         activePeers = list
-                        if (targetPeerId != null && list.none { it.first == targetPeerId }) {
-                            targetPeerId = null
-                        }
                         onPeersUpdate?.invoke(list)
                     }
                 } catch (_: Exception) {}
@@ -214,7 +212,7 @@ class WalkieService : Service() {
         }
     }
 
-    // প্রতি ১.২ সেকেন্ডে মাত্র ১০০ বাইটের meta.json চেক করা (অত্যন্ত কম এমবি খরচ!)
+    // প্রতি ০.৬৫ সেকেন্ডে মাত্র ১০০ বাইটের meta.json চেক করা (অনেক দ্রুত + কম এমবি)
     private fun startPollingLoop() {
         thread(start = true) {
             while (isRunning) {
@@ -223,7 +221,6 @@ class WalkieService : Service() {
                     val metaRaw = httpGet("channels/$chKey/meta.json")
                     if (metaRaw != null) {
                         if (initializedChannelKey != chKey) {
-                            // প্রথমবার ঢুকলে পুরনো ভয়েস না বাজিয়ে শুধু আইডি সেভ করে রাখবে
                             initializedChannelKey = chKey
                             if (metaRaw != "null") {
                                 lastPlayedMsgId = JSONObject(metaRaw).optString("id", "")
@@ -254,7 +251,7 @@ class WalkieService : Service() {
                     }
                 } catch (_: Exception) {}
 
-                try { Thread.sleep(1200) } catch (_: Exception) {}
+                try { Thread.sleep(650) } catch (_: Exception) {}
             }
         }
     }
@@ -272,7 +269,7 @@ class WalkieService : Service() {
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA) // মেইন লাউডস্পিকারে জোরে শোনাবে
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -369,7 +366,7 @@ class WalkieService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("শিক্ষক আলাপন (অনলাইন) চালু আছে")
+            .setContentTitle("শিক্ষক আলাপন ($myTeacherName)")
             .setContentText("চ্যানেল ${currentChannelIndex + 1} — ব্যাকগ্রাউন্ডে শুনছে...")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPending)
